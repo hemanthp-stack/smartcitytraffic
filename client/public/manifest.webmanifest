@@ -1,0 +1,25 @@
+{
+  "name": "DrishtiTraffic AI — Smart Traffic & 20km India Dispatch",
+  "short_name": "DrishtiTraffic",
+  "description": "AI Traffic Camera Accident Detection, 4-Way Signals, Live Google Maps & 20km India Hospital Ambulance Dispatch",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

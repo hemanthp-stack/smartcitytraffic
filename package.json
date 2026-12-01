@@ -1,0 +1,19 @@
+{
+  "name": "drishti-traffic-ai",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "AI Traffic System Analysis, Accident Detection & 20km India Hospital Ambulance Dispatch",
+  "scripts": {
+    "server": "node server/index.js",
+    "client": "npm --prefix client run dev",
+    "dev": "concurrently -n API,WEB -c cyan,green \"npm run server\" \"npm run client\"",
+    "build": "npm --prefix client run build",
+    "start": "npm run build && npm run server"
+  },
+  "dependencies": {
+    "concurrently": "^9.2.1",
+    "cors": "^2.8.6",
+    "dotenv": "^17.3.1",
+    "express": "^5.1.0"
+  }
+}

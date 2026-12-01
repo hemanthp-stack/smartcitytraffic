@@ -1,0 +1,11 @@
+node_modules/
+client/dist/
+
+.env*
+!.env.example
+
+server/data/incidents.json
+server/uploads/*
+
+npm-debug.log*
+.DS_Store
