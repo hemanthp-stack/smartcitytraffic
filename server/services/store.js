@@ -4,12 +4,17 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.resolve(__dirname, '../data');
-const UPLOADS_DIR = path.resolve(__dirname, '../uploads');
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const DATA_DIR = IS_SERVERLESS ? '/tmp/drishti-data' : path.resolve(__dirname, '../data');
+const UPLOADS_DIR = IS_SERVERLESS ? '/tmp/drishti-uploads' : path.resolve(__dirname, '../uploads');
 const INCIDENTS_FILE = path.join(DATA_DIR, 'incidents.json');
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
-fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+try {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+} catch {
+  // Ignore if running in strictly read-only environment
+}
 
 function loadIncidents() {
   try {
@@ -101,13 +106,21 @@ function persistIncidents() {
 
 export function saveSnapshotDataUrl(dataUrl, incidentId) {
   if (!dataUrl || typeof dataUrl !== 'string') return null;
+  if (IS_SERVERLESS) {
+    // Keep data URL directly on serverless platforms so snapshots render across cold starts
+    return dataUrl;
+  }
   const match = dataUrl.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/);
   if (!match) return null;
   const ext = match[1] === 'jpeg' ? 'jpg' : match[1];
   const filename = `${incidentId}.${ext}`;
   const filePath = path.join(UPLOADS_DIR, filename);
-  fs.writeFileSync(filePath, Buffer.from(match[2], 'base64'));
-  return `/uploads/${filename}`;
+  try {
+    fs.writeFileSync(filePath, Buffer.from(match[2], 'base64'));
+    return `/uploads/${filename}`;
+  } catch {
+    return dataUrl;
+  }
 }
 
 export function listIncidents() {

@@ -279,19 +279,48 @@ export async function fetchDrivingRoute(fromLat, fromLng, toLat, toLng) {
 }
 
 export async function geocodeIndia(query) {
-  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=in&addressdetails=1&limit=7&q=${encodeURIComponent(query)}`;
-  const res = await fetchWithTimeout(url, { headers: { 'User-Agent': USER_AGENT } }, 8000);
-  if (!res.ok) throw new Error(`Nominatim HTTP ${res.status}`);
-  const rows = await res.json();
-  return rows.map((r) => ({
-    placeId: r.place_id,
-    displayName: r.display_name,
-    lat: Number(r.lat),
-    lng: Number(r.lon),
-    type: r.type,
-    state: r.address?.state || '',
-    city: r.address?.city || r.address?.town || r.address?.state_district || '',
-  }));
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=in&addressdetails=1&limit=7&q=${encodeURIComponent(query)}`;
+    const res = await fetchWithTimeout(url, { headers: { 'User-Agent': USER_AGENT } }, 7000);
+    if (res.ok) {
+      const rows = await res.json();
+      if (rows?.length) {
+        return rows.map((r) => ({
+          placeId: r.place_id,
+          displayName: r.display_name,
+          lat: Number(r.lat),
+          lng: Number(r.lon),
+          type: r.type,
+          state: r.address?.state || '',
+          city: r.address?.city || r.address?.town || r.address?.state_district || '',
+        }));
+      }
+    }
+  } catch {
+    // Fallback to Photon
+  }
+
+  const pUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&lat=22.5&lon=79.0&limit=7`;
+  const pRes = await fetchWithTimeout(pUrl, {}, 7000);
+  if (!pRes.ok) throw new Error(`Geocoding HTTP ${pRes.status}`);
+  const geo = await pRes.json();
+  return (geo.features || [])
+    .filter((f) => !f.properties?.countrycode || f.properties.countrycode === 'IN')
+    .map((f) => {
+      const p = f.properties || {};
+      const [lng, lat] = f.geometry?.coordinates || [0, 0];
+      const parts = [p.name, p.street, p.district, p.city || p.county, p.state, p.postcode, p.country]
+        .filter((v, i, arr) => v && arr.indexOf(v) === i);
+      return {
+        placeId: p.osm_id || `${lat}_${lng}`,
+        displayName: parts.join(', '),
+        lat: Number(lat),
+        lng: Number(lng),
+        type: p.osm_value || p.type || 'place',
+        state: p.state || '',
+        city: p.city || p.county || '',
+      };
+    });
 }
 
 export async function reverseGeocode(lat, lng) {
@@ -301,39 +330,70 @@ export async function reverseGeocode(lat, lng) {
 
   try {
     const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`;
-    const res = await fetchWithTimeout(url, { headers: { 'User-Agent': USER_AGENT } }, 6000);
-    if (!res.ok) throw new Error(`Nominatim reverse HTTP ${res.status}`);
-    const data = await res.json();
-    const addr = data.address || {};
-    const shortName = [
-      addr.road || addr.pedestrian || addr.suburb || addr.neighbourhood,
-      addr.suburb && addr.road ? addr.suburb : (addr.neighbourhood || addr.village),
-      addr.city || addr.town || addr.state_district,
-      addr.state,
-    ]
-      .filter((v, idx, arr) => v && arr.indexOf(v) === idx)
-      .join(', ');
+    const res = await fetchWithTimeout(url, { headers: { 'User-Agent': USER_AGENT } }, 5500);
+    if (res.ok) {
+      const data = await res.json();
+      const addr = data.address || {};
+      const shortName = [
+        addr.road || addr.pedestrian || addr.suburb || addr.neighbourhood,
+        addr.suburb && addr.road ? addr.suburb : (addr.neighbourhood || addr.village),
+        addr.city || addr.town || addr.state_district,
+        addr.state,
+      ]
+        .filter((v, idx, arr) => v && arr.indexOf(v) === idx)
+        .join(', ');
 
-    const result = {
-      displayName: data.display_name || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
-      shortName: shortName || `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
-      road: addr.road || addr.suburb || '',
-      postcode: addr.postcode || '',
-      countryCode: (addr.country_code || '').toUpperCase(),
-      state: addr.state || '',
-    };
-    reverseCache.set(key, { ts: Date.now(), data: result });
-    return result;
+      const result = {
+        displayName: data.display_name || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+        shortName: shortName || `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+        road: addr.road || addr.suburb || '',
+        postcode: addr.postcode || '',
+        countryCode: (addr.country_code || '').toUpperCase(),
+        state: addr.state || '',
+      };
+      reverseCache.set(key, { ts: Date.now(), data: result });
+      return result;
+    }
   } catch {
-    return {
-      displayName: `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
-      shortName: `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
-      road: '',
-      postcode: '',
-      countryCode: 'IN',
-      state: '',
-    };
+    // Fallback to Photon reverse
   }
+
+  try {
+    const pRes = await fetchWithTimeout(`https://photon.komoot.io/reverse?lat=${lat}&lon=${lng}`, {}, 5500);
+    if (pRes.ok) {
+      const pData = await pRes.json();
+      const p = pData.features?.[0]?.properties;
+      if (p) {
+        const shortName = [p.street || p.name, p.district, p.city || p.county, p.state]
+          .filter((v, idx, arr) => v && arr.indexOf(v) === idx)
+          .join(', ');
+        const displayName = [p.name, p.street, p.district, p.city || p.county, p.state, p.postcode, p.country]
+          .filter((v, idx, arr) => v && arr.indexOf(v) === idx)
+          .join(', ');
+        const result = {
+          displayName: displayName || shortName || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+          shortName: shortName || `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+          road: p.street || p.name || '',
+          postcode: p.postcode || '',
+          countryCode: (p.countrycode || 'IN').toUpperCase(),
+          state: p.state || '',
+        };
+        reverseCache.set(key, { ts: Date.now(), data: result });
+        return result;
+      }
+    }
+  } catch {
+    // Keep coordinate fallback
+  }
+
+  return {
+    displayName: `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+    shortName: `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+    road: '',
+    postcode: '',
+    countryCode: 'IN',
+    state: '',
+  };
 }
 
 const CITY_SECTORS = [

@@ -24,6 +24,17 @@ import HospitalPortal from './components/HospitalPortal';
 import AnalyticsView from './components/AnalyticsView';
 import ApiKeysModal from './components/ApiKeysModal';
 import { INDIA_PRESETS } from './constants/indiaLocations';
+import {
+  fetchNearbyHospitals,
+  reverseGeocodeLocation,
+  getNextCityAccidentSpot,
+  listAllIncidents,
+  createAccidentIncident,
+  dispatchIncidentAmbulance,
+  updateIncidentState,
+  toggleHospitalFull,
+  clearAllIncidents,
+} from './services/apiClient';
 
 export default function App() {
   const defaultLoc = INDIA_PRESETS[0];
@@ -110,6 +121,10 @@ export default function App() {
   const autoTimerRef = useRef(null);
   const cityCenterRef = useRef({ lat: defaultLoc.lat, lng: defaultLoc.lng });
   const cityAccidentStepRef = useRef(0);
+  const incidentsRef = useRef(incidents);
+  useEffect(() => {
+    incidentsRef.current = incidents;
+  }, [incidents]);
 
   const isNearCurrentLocation = useCallback(
     (inc) => {
@@ -130,48 +145,56 @@ export default function App() {
     incidents.find((i) => isNearCurrentLocation(i)) ||
     null;
 
-  // Fetch initial incidents + subscribe to real-time SSE updates
+  // Fetch initial incidents + subscribe to real-time SSE updates (when backend supports SSE)
   useEffect(() => {
-    fetch('/api/incidents')
-      .then((r) => r.json())
-      .then((d) => {
-        if (Array.isArray(d.incidents)) setIncidents(d.incidents);
+    listAllIncidents()
+      .then((rows) => {
+        if (Array.isArray(rows)) setIncidents(rows);
       })
       .catch(() => {});
 
-    const es = new EventSource('/api/events');
-    es.addEventListener('incident:created', (e) => {
-      const inc = JSON.parse(e.data);
-      setIncidents((prev) => [inc, ...prev.filter((p) => p.id !== inc.id)]);
-      setSelectedIncidentId(inc.id);
-    });
-    es.addEventListener('incident:dispatched', (e) => {
-      const updated = JSON.parse(e.data);
-      setIncidents((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-      setAutoCountdown(null);
-    });
-    es.addEventListener('incident:updated', (e) => {
-      const updated = JSON.parse(e.data);
-      setIncidents((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    });
-    es.addEventListener('incidents:cleared', () => {
-      setIncidents([]);
-      setSelectedIncidentId(null);
-      setAutoCountdown(null);
-    });
-    es.addEventListener('hospitals:capacity', (e) => {
-      const payload = JSON.parse(e.data);
-      const capMap = payload.capacity || {};
-      setHospitals((prev) =>
-        prev.map((h) => ({
-          ...h,
-          isFull: Boolean(capMap[h.id]?.isFull),
-          capacityReason: capMap[h.id]?.reason || 'ER beds & ambulance ready',
-        }))
-      );
-    });
+    let es = null;
+    try {
+      es = new EventSource('/api/events');
+      es.addEventListener('incident:created', (e) => {
+        const inc = JSON.parse(e.data);
+        setIncidents((prev) => [inc, ...prev.filter((p) => p.id !== inc.id)]);
+        setSelectedIncidentId(inc.id);
+      });
+      es.addEventListener('incident:dispatched', (e) => {
+        const updated = JSON.parse(e.data);
+        setIncidents((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        setAutoCountdown(null);
+      });
+      es.addEventListener('incident:updated', (e) => {
+        const updated = JSON.parse(e.data);
+        setIncidents((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      });
+      es.addEventListener('incidents:cleared', () => {
+        setIncidents([]);
+        setSelectedIncidentId(null);
+        setAutoCountdown(null);
+      });
+      es.addEventListener('hospitals:capacity', (e) => {
+        const payload = JSON.parse(e.data);
+        const capMap = payload.capacity || {};
+        setHospitals((prev) =>
+          prev.map((h) => ({
+            ...h,
+            isFull: Boolean(capMap[h.id]?.isFull),
+            capacityReason: capMap[h.id]?.reason || 'ER beds & ambulance ready',
+          }))
+        );
+      });
+      es.onerror = () => {
+        // Close SSE quietly on static/serverless deployments where SSE isn't active
+        es?.close();
+      };
+    } catch {
+      // Ignore SSE errors on static hosts
+    }
 
-    return () => es.close();
+    return () => es?.close();
   }, []);
 
   // Attempt automatic real-time GPS lock on first load
@@ -199,12 +222,7 @@ export default function App() {
     setHospitalsLoading(true);
     setHospitalsError('');
 
-    fetch(`/api/hospitals/nearby?lat=${location.lat}&lng=${location.lng}&radius=20000`)
-      .then(async (r) => {
-        const data = await r.json();
-        if (!r.ok) throw new Error(data.error || 'Failed to load hospitals');
-        return data;
-      })
+    fetchNearbyHospitals(location.lat, location.lng, 20000)
       .then((data) => {
         if (!cancelled) {
           setHospitals(data.hospitals || []);
@@ -212,7 +230,7 @@ export default function App() {
       })
       .catch((err) => {
         if (!cancelled) {
-          setHospitalsError(err.message);
+          setHospitalsError(err.message || 'Unable to load nearby hospitals');
         }
       })
       .finally(() => {
@@ -251,8 +269,7 @@ export default function App() {
 
     if (!next.address) {
       try {
-        const res = await fetch(`/api/reverse-geocode?lat=${lat}&lng=${lng}`);
-        const data = await res.json();
+        const data = await reverseGeocodeLocation(lat, lng);
         if (data.shortName) {
           setLocation((prev) =>
             prev.lat === lat && prev.lng === lng ? { ...prev, address: data.shortName } : prev
@@ -265,25 +282,19 @@ export default function App() {
   }, []);
 
   const handleToggleHospitalCapacity = useCallback(async (hospitalId, isFull) => {
-    const res = await fetch(`/api/hospitals/${hospitalId}/capacity`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        isFull,
-        reason: isFull ? 'Marked full by Hospital Portal' : 'Cleared & ready for emergency',
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      const capMap = data.capacity || {};
-      setHospitals((prev) =>
-        prev.map((h) => ({
-          ...h,
-          isFull: Boolean(capMap[h.id]?.isFull),
-          capacityReason: capMap[h.id]?.reason || 'ER beds & ambulance ready',
-        }))
-      );
-    }
+    const data = await toggleHospitalFull(
+      hospitalId,
+      isFull,
+      isFull ? 'Marked full by Hospital Portal' : 'Cleared & ready for emergency'
+    );
+    const capMap = data?.capacity || {};
+    setHospitals((prev) =>
+      prev.map((h) => ({
+        ...h,
+        isFull: Boolean(capMap[h.id]?.isFull),
+        capacityReason: capMap[h.id]?.reason || 'ER beds & ambulance ready',
+      }))
+    );
   }, []);
 
   const handleDispatch = useCallback(async (incidentId, hospitalId) => {
@@ -293,13 +304,9 @@ export default function App() {
     }
     setAutoCountdown(null);
 
-    const res = await fetch(`/api/incidents/${incidentId}/dispatch`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ hospitalId }),
-    });
-    if (res.ok) {
-      const data = await res.json();
+    const fallbackInc = incidentsRef.current.find((i) => i.id === incidentId) || null;
+    const data = await dispatchIncidentAmbulance(incidentId, hospitalId, fallbackInc);
+    if (data?.incident) {
       setIncidents((prev) => prev.map((p) => (p.id === data.incident.id ? data.incident : p)));
       if (data.capacity) {
         const capMap = data.capacity;
@@ -315,13 +322,8 @@ export default function App() {
   }, []);
 
   const handleUpdateStatus = useCallback(async (incidentId, status, note) => {
-    const res = await fetch(`/api/incidents/${incidentId}/status`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status, note }),
-    });
-    if (res.ok) {
-      const data = await res.json();
+    const data = await updateIncidentState(incidentId, status, note);
+    if (data?.incident) {
       setIncidents((prev) => prev.map((p) => (p.id === data.incident.id ? data.incident : p)));
       if (data.capacity) {
         const capMap = data.capacity;
@@ -351,11 +353,12 @@ export default function App() {
         cityAccidentStepRef.current += 1;
         if (payload.isAutonomousSim) {
           try {
-            const spotRes = await fetch(
-              `/api/next-accident-spot?lat=${cityCenterRef.current.lat}&lng=${cityCenterRef.current.lng}&step=${step}`
+            const spot = await getNextCityAccidentSpot(
+              cityCenterRef.current.lat,
+              cityCenterRef.current.lng,
+              step
             );
-            if (spotRes.ok) {
-              const spot = await spotRes.json();
+            if (spot?.lat) {
               spotLat = spot.lat;
               spotLng = spot.lng;
               spotAddress = spot.shortName || spotAddress;
@@ -377,37 +380,26 @@ export default function App() {
         // Fetch fresh distance-sorted 20km hospitals for this exact road coordinate
         let spotHospitals = hospitals;
         try {
-          const hospRes = await fetch(
-            `/api/hospitals/nearby?lat=${spotLat}&lng=${spotLng}&radius=20000`
-          );
-          if (hospRes.ok) {
-            const hospData = await hospRes.json();
-            if (Array.isArray(hospData.hospitals)) {
-              spotHospitals = hospData.hospitals;
-              setHospitals(spotHospitals);
-            }
+          const hospData = await fetchNearbyHospitals(spotLat, spotLng, 20000);
+          if (Array.isArray(hospData?.hospitals) && hospData.hospitals.length > 0) {
+            spotHospitals = hospData.hospitals;
+            setHospitals(spotHospitals);
           }
         } catch {
           // Use existing city hospitals list
         }
 
-        const res = await fetch('/api/incidents', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            lat: spotLat,
-            lng: spotLng,
-            address: spotAddress,
-            fullAddress: spotFullAddress,
-            roadName,
-            sectorLabel,
-            cameraId: location.cameraId,
-            hospitals: spotHospitals,
-            ...payload,
-          }),
+        const inc = await createAccidentIncident({
+          lat: spotLat,
+          lng: spotLng,
+          address: spotAddress,
+          fullAddress: spotFullAddress,
+          roadName,
+          sectorLabel,
+          cameraId: location.cameraId,
+          hospitals: spotHospitals,
+          ...payload,
         });
-        const data = await res.json();
-        const inc = data.incident;
         if (!inc) return;
 
         setIncidents((prev) => [inc, ...prev.filter((p) => p.id !== inc.id)]);
@@ -417,7 +409,9 @@ export default function App() {
         const availableHospital =
           inc.notifiedHospitals?.find((h) => !h.isFull) || inc.notifiedHospitals?.[0];
         const nearestIsFull = Boolean(
-          inc.notifiedHospitals?.[0] && inc.notifiedHospitals[0].isFull && availableHospital?.id !== inc.notifiedHospitals[0].id
+          inc.notifiedHospitals?.[0] &&
+            inc.notifiedHospitals[0].isFull &&
+            availableHospital?.id !== inc.notifiedHospitals[0].id
         );
 
         if (autoDispatch && availableHospital) {
@@ -468,7 +462,7 @@ export default function App() {
   );
 
   const handleClearIncidents = async () => {
-    await fetch('/api/incidents', { method: 'DELETE' });
+    await clearAllIncidents();
     setIncidents([]);
     setSelectedIncidentId(null);
   };

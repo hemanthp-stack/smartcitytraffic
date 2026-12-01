@@ -13,6 +13,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { INDIA_PRESETS } from '../constants/indiaLocations';
+import { searchIndiaLocations } from '../services/apiClient';
 
 const MAP_LAYERS = {
   google_traffic: {
@@ -424,8 +425,7 @@ export default function IndiaLiveMap({
     }
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
-        const data = await res.json();
+        const data = await searchIndiaLocations(q);
         setSearchResults(data.results || []);
       } catch {
         // ignore transient typing lookup failure
@@ -454,8 +454,7 @@ export default function IndiaLiveMap({
     setIsSearching(true);
     setSearchError('');
     try {
-      const res = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
-      const data = await res.json();
+      const data = await searchIndiaLocations(q);
       const rows = data.results || [];
       if (rows.length > 0) {
         selectSearchPlace(rows[0]);

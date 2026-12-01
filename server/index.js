@@ -316,13 +316,17 @@ Return ONLY valid JSON with keys:
 });
 
 const clientDist = path.resolve(__dirname, '../client/dist');
-if (fs.existsSync(clientDist)) {
+if (!process.env.VERCEL && fs.existsSync(clientDist)) {
   app.use(express.static(clientDist));
   app.get('/{*splat}', (_req, res) => {
     res.sendFile(path.join(clientDist, 'index.html'));
   });
 }
 
-app.listen(PORT, () => {
-  console.log(`DrishtiTraffic AI backend listening on http://localhost:${PORT}`);
-});
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`DrishtiTraffic AI backend listening on http://localhost:${PORT}`);
+  });
+}
+
+export default app;
